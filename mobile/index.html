@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://ntfy.sh; img-src data:; base-uri 'none'; form-action 'none'" />
+<title>GDS Admin — الهاتف</title>
+<style>
+  :root { --bg:#f4f6fb; --card:#fff; --ink:#0f172a; --mut:#64748b; --line:#e2e8f0; --brand:#2563eb; --ok:#059669; --warn:#d97706; --bad:#dc2626; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0b1220; --card:#111a2e; --ink:#e5e7eb; --mut:#94a3b8; --line:#1f2a44; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif; background:var(--bg); color:var(--ink); padding:16px 14px calc(24px + env(safe-area-inset-bottom)); }
+  h1 { font-size:18px; margin:0; }
+  .top { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:14px; }
+  .sub { color:var(--mut); font-size:12.5px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:12px; }
+  .kpis { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; margin-bottom:12px; }
+  .kpi { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; }
+  .kpi .l { font-size:12px; color:var(--mut); }
+  .kpi .v { font-size:22px; font-weight:700; margin-top:4px; direction:ltr; text-align:right; }
+  .al { display:flex; gap:10px; padding:9px 0; border-top:1px solid var(--line); font-size:13.5px; }
+  .al:first-of-type { border-top:0; }
+  .dot { width:9px; height:9px; border-radius:50%; margin-top:6px; flex:none; background:var(--mut); }
+  .danger .dot { background:var(--bad); } .warn .dot { background:var(--warn); } .info .dot { background:var(--brand); }
+  .cl { display:flex; justify-content:space-between; gap:8px; padding:9px 0; border-top:1px solid var(--line); font-size:13.5px; }
+  .pill { display:inline-block; border-radius:999px; padding:2px 8px; font-size:11.5px; font-weight:600; background:#e2e8f055; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .wa { color:var(--warn); }
+  input, button { font:inherit; }
+  input { width:100%; padding:12px; border-radius:12px; border:1px solid var(--line); background:var(--card); color:var(--ink); font-size:16px; }
+  button { padding:12px 16px; border-radius:12px; border:0; background:var(--brand); color:#fff; font-weight:600; }
+  button.ghost { background:transparent; color:var(--mut); border:1px solid var(--line); padding:8px 12px; }
+  label.ck { display:flex; gap:8px; align-items:center; margin:10px 0; font-size:13.5px; }
+  label.ck input { width:auto; }
+  .hidden { display:none; }
+  .err { color:var(--bad); font-size:13px; margin-top:8px; }
+  h2 { font-size:15px; margin:0 0 8px; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div><h1>GDS Admin</h1><div class="sub">نسخة الاطلاع فقط</div></div>
+    <button class="ghost hidden" id="lockBtn" onclick="lock()">قفل</button>
+  </div>
+
+  <div id="login" class="card">
+    <h2>🔒 كلمة السر ديال التيليفون</h2>
+    <p class="sub">المعطيات مشفّرة: ما كتّفتحش غير بكلمة السر اللي اخترتي فاللوحة (الإعدادات › اللوحة على التيليفون).</p>
+    <input id="pw" type="password" autocomplete="current-password" placeholder="كلمة السر" />
+    <label class="ck"><input type="checkbox" id="remember" /> تذكّر على هاد التيليفون</label>
+    <button onclick="unlock()" style="width:100%">فتح</button>
+    <div class="err" id="err"></div>
+  </div>
+
+  <div id="app" class="hidden">
+    <div class="sub" id="when" style="margin-bottom:10px"></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="card"><h2>التنبيهات</h2><div id="alerts"></div></div>
+    <div class="card"><h2>العيادات</h2><input id="q" placeholder="بحث…" oninput="renderClinics()" style="margin-bottom:6px" /><div id="clinics"></div></div>
+  </div>
+
+<script>
+'use strict';
+const NTFY = '__NTFY__';
+const ROUNDS = 210000;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} } };
+const b64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+
+let topic = (new URLSearchParams(location.hash.slice(1)).get('t') || store.get('gds_m_topic') || '').replace(/[^\w-]/g, '');
+if (topic) store.set('gds_m_topic', topic);
+if (location.hash) history.replaceState(null, '', location.pathname);
+let key = null, keySalt = null, data = null, timer = null;
+
+async function fetchLatest() {
+  const r = await fetch(`${NTFY}/${topic}/json?poll=1&since=12h`, { cache: 'no-store' });
+  if (!r.ok) throw new Error('ما قدرتش نوصل للمعطيات.');
+  const msgs = (await r.text()).split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.event === 'message' && typeof m.message === 'string' && m.message.startsWith('GDSM1|'));
+  const by = new Map();
+  for (const m of msgs) {
+    const [, salt, seq, part, parts, chunk] = m.message.split('|');
+    const g = by.get(seq) || { salt, parts: Number(parts), list: [] };
+    g.list[Number(part)] = chunk;
+    by.set(seq, g);
+  }
+  const done = [...by.entries()].filter(([, g]) => g.list.filter(Boolean).length === g.parts).sort((a, b) => Number(b[0]) - Number(a[0]));
+  if (!done.length) throw new Error('باقي ما وصلات حتى نسخة (خاص اللوحة تكون مفتوحة فالحاسوب).');
+  return { salt: done[0][1].salt, blob: done[0][1].list.join('') };
+}
+
+async function deriveKey(pw, salt) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(salt), iterations: ROUNDS }, base, 256);
+  return new Uint8Array(bits);
+}
+
+async function decrypt(raw, blob) {
+  const all = b64(blob);
+  const iv = all.slice(0, 12), tag = all.slice(12, 28), ct = all.slice(28);
+  const k = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+  const joined = new Uint8Array(ct.length + 16); joined.set(ct); joined.set(tag, ct.length);
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, k, joined);
+  const text = await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  return JSON.parse(text);
+}
+
+async function load(pw) {
+  const { salt, blob } = await fetchLatest();
+  if (pw !== undefined || salt !== keySalt) {
+    if (pw === undefined) throw new Error('relock');
+    key = await deriveKey(pw, salt); keySalt = salt;
+  }
+  try { data = await decrypt(key, blob); } catch { throw new Error('كلمة السر غالطة.'); }
+  if ($('remember').checked || store.get('gds_m_key')) store.set('gds_m_key', JSON.stringify({ s: keySalt, k: btoa(String.fromCharCode(...key)) }));
+  render();
+}
+
+async function unlock() {
+  $('err').textContent = '';
+  if (!topic) { $('err').textContent = 'افتح الرابط من الـ QR code اللي فاللوحة.'; return; }
+  const pw = $('pw').value;
+  if (!pw) return;
+  try { await load(pw); $('pw').value = ''; start(); } catch (e) { $('err').textContent = e.message; }
+}
+function start() {
+  $('login').classList.add('hidden'); $('app').classList.remove('hidden'); $('lockBtn').classList.remove('hidden');
+  clearInterval(timer);
+  timer = setInterval(() => load().catch((e) => { if (e.message === 'relock') lock(); }), 60000);
+}
+function lock() {
+  key = null; data = null; keySalt = null; clearInterval(timer); store.set('gds_m_key', null);
+  $('app').classList.add('hidden'); $('lockBtn').classList.add('hidden'); $('login').classList.remove('hidden');
+}
+const money = (n) => `${Number(n || 0).toLocaleString('fr-MA')} DH`;
+const ago = (iso) => { if (!iso) return '—'; const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 60 ? `${m} د` : m < 1440 ? `${Math.round(m / 60)} س` : `${Math.round(m / 1440)} يوم`; };
+function render() {
+  const k = data.kpi;
+  $('when').textContent = `آخر تحديث: قبل ${ago(data.at)}`;
+  $('kpis').innerHTML = [
+    ['تراخيص نشيطة', k.active], ['كتسالا فـ 30 يوم', `<span class="wa">${k.expiring}</span>`],
+    ['منتهية', `<span class="bad">${k.expired}</span>`], ['محظورة', k.blocked],
+    ['مداخيل هاد الشهر', money(k.revenueMonth)], ['فواتير ما تخلصاتش', `${k.unpaid} · ${money(k.unpaidAmount)}`],
+    ['استشارات (30 يوم)', k.consultations30], ['عيادات فخطر', `<span class="${k.atRisk ? 'bad' : ''}">${k.atRisk}</span>`],
+  ].map(([l, v]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div></div>`).join('');
+  $('alerts').innerHTML = data.alerts.map((a) => `<div class="al ${esc(a.l)}"><span class="dot"></span><div><b>${esc(a.t)}</b><div class="sub">${esc(a.x)}</div></div></div>`).join('') || '<div class="sub">ما كاين حتى تنبيه 👌</div>';
+  renderClinics();
+}
+function renderClinics() {
+  if (!data) return;
+  const q = $('q').value.trim().toLowerCase();
+  const st = (c) => c.s === 'blocked' ? '<span class="pill bad">محظور</span>' : c.d === null ? '<span class="pill ok">دائم</span>' : c.d <= 0 ? '<span class="pill bad">منتهي</span>' : `<span class="pill ${c.d <= 30 ? 'wa' : 'ok'}">${c.d} يوم</span>`;
+  $('clinics').innerHTML = data.clinics.filter((c) => !q || `${c.n} ${c.c}`.toLowerCase().includes(q)).map((c) => `<div class="cl"><div><b>${c.r ? '🔴 ' : ''}${esc(c.n)}</b><div class="sub">${esc(c.c)}${c.v ? ` · v${esc(c.v)}` : ''} · آخر اتصال: ${ago(c.seen)}${c.a !== null ? ` · نشاط: ${c.a}` : ''}</div></div><div>${st(c)}</div></div>`).join('');
+}
+(async () => {
+  const saved = store.get('gds_m_key');
+  if (saved && topic) {
+    try { const s = JSON.parse(saved); key = b64(s.k.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')); keySalt = s.s; $('remember').checked = true; await load(); start(); } catch { lock(); }
+  }
+})();
+$('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') unlock(); });
+</script>
+</body>
+</html>
